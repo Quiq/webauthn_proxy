@@ -2,18 +2,50 @@ package main
 
 import (
 	"fmt"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
 	u "github.com/Quiq/webauthn_proxy/user"
+	util "github.com/Quiq/webauthn_proxy/util"
+
+	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/gorilla/sessions"
 )
 
 func resetState() {
+	configuration = Configuration{}
 	users = make(map[string]u.User)
 	registrations = make(map[string]u.User)
 	registrationTimes = make(map[string]time.Time)
+	webAuthns = make(map[string]*webauthn.WebAuthn)
+	sessionStores = make(map[string]*sessions.CookieStore)
 	loginVerifications = make(map[string]*LoginVerification)
+	logger = util.SetupLogging("webauthn_proxy", "info")
+}
+
+func TestWildcardOrigins(t *testing.T) {
+	resetState()
+
+	configuration.RPOrigins = []string{"https://*.example.com"}
+
+	for host, wantAllowed := range map[string]bool{
+		"app.example.com": true,
+		"example.com":     false,
+		"a.b.example.com": false,
+		"app.example.org": false,
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Host = host
+		r.Header.Set("X-Forwarded-Proto", "https")
+
+		_, _, err := checkOrigin(r)
+		allowed := (err == nil)
+		if allowed != wantAllowed {
+			t.Errorf("%s: wantAllowed=%v, allowed=%v", host, wantAllowed, allowed)
+		}
+	}
 }
 
 // Run with -race: concurrent unauthenticated registrations must not corrupt shared maps.

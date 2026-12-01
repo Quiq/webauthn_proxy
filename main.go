@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,8 +16,8 @@ import (
 	u "github.com/Quiq/webauthn_proxy/user"
 	util "github.com/Quiq/webauthn_proxy/util"
 
-	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/gorilla/sessions"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/viper"
@@ -241,8 +242,11 @@ func main() {
 	if len(configuration.RPOrigins) == 0 {
 		logger.Fatal("Configuration error: 'rpOrigins' cannot be empty, configure at least one valid origin")
 	}
-	// Create one Webauthn config / Session store per origin.
+	// Create a Webauthn config / Session store for each non-wildcard origin.
 	for _, origin := range configuration.RPOrigins {
+		if strings.Contains(origin, "*") {
+			continue
+		}
 		if _, _, err := createWebAuthnClient(origin); err != nil {
 			logger.Fatalf("Failed to create WebAuthn from config: %s", err)
 		}
@@ -749,7 +753,7 @@ func ProcessRegistrationAttestation(w http.ResponseWriter, r *http.Request) {
 	util.JSONResponse(w, successMessage, http.StatusOK)
 }
 
-// Check that the origin is in our configuration
+// Check that the origin is in our configuration. If a wildcard origin is matched, a WebAuthn client is created dynamically
 func checkOrigin(r *http.Request) (*webauthn.WebAuthn, *sessions.CookieStore, error) {
 	// Try to determine the scheme, falling back to http
 	var scheme string
@@ -762,9 +766,22 @@ func checkOrigin(r *http.Request) (*webauthn.WebAuthn, *sessions.CookieStore, er
 	}
 	origin := fmt.Sprintf("%s://%s", scheme, r.Host)
 
+	// Check exact origin match
 	if webAuthn, exists := webAuthns[origin]; exists {
 		sessionStore := sessionStores[origin]
 		return webAuthn, sessionStore, nil
+	}
+
+	// Check wildcard origin match. Note: this matches only exactly one
+	// subdomain label (e.g. "https://*.example.com" will match
+	// "https://app.example.com" but not "https://a.b.example.com")
+	if hostSub, hostRest, ok := strings.Cut(r.Host, "."); ok && hostSub != "" {
+		wildcardOrigin := fmt.Sprintf("%s://*.%s", scheme, hostRest)
+		if slices.Contains(configuration.RPOrigins, wildcardOrigin) {
+			logger.Infof("Adding new dynamic origin: %s", origin)
+			webAuthn, sessionStore, err := createWebAuthnClient(origin)
+			return webAuthn, sessionStore, err
+		}
 	}
 
 	return nil, nil, fmt.Errorf("request origin %q is not a configured relying party origin", origin)

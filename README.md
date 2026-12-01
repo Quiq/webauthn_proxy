@@ -56,9 +56,10 @@ rpDisplayName: "MyCompany"          # Your organization name
 rpID: "example.com"                 # Your domain
 rpOrigins:                          # Allow-list of origins used to reach the proxy
   - "https://service.example.com"
+  - "https://*.example.com"         # Wildcards like this are supported
 ```
 
-`rpOrigins` is a strict allow-list and has no default. Requests whose origin is not listed
+`rpOrigins` is an allow-list (with support for `*` wildcards) and has no default. Requests whose origin is not listed
 are rejected, so the `Host` header cannot be used to spoof an origin. The proxy refuses to
 start if the list is empty.
 
