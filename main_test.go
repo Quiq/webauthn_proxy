@@ -28,7 +28,9 @@ func resetState() {
 func TestWildcardOrigins(t *testing.T) {
 	resetState()
 
-	configuration.RPOrigins = []string{"https://*.example.com"}
+	if _, _, err := createWebAuthnClient("https://*.example.com"); err != nil {
+		t.Fatal(err)
+	}
 
 	for host, wantAllowed := range map[string]bool{
 		"app.example.com": true,

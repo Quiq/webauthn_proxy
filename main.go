@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -242,11 +241,8 @@ func main() {
 	if len(configuration.RPOrigins) == 0 {
 		logger.Fatal("Configuration error: 'rpOrigins' cannot be empty, configure at least one valid origin")
 	}
-	// Create a Webauthn config / Session store for each non-wildcard origin.
+	// Create one Webauthn config / Session store per origin.
 	for _, origin := range configuration.RPOrigins {
-		if strings.Contains(origin, "*") {
-			continue
-		}
 		if _, _, err := createWebAuthnClient(origin); err != nil {
 			logger.Fatalf("Failed to create WebAuthn from config: %s", err)
 		}
@@ -777,10 +773,13 @@ func checkOrigin(r *http.Request) (*webauthn.WebAuthn, *sessions.CookieStore, er
 	// "https://app.example.com" but not "https://a.b.example.com")
 	if hostSub, hostRest, ok := strings.Cut(r.Host, "."); ok && hostSub != "" {
 		wildcardOrigin := fmt.Sprintf("%s://*.%s", scheme, hostRest)
-		if slices.Contains(configuration.RPOrigins, wildcardOrigin) {
-			logger.Infof("Adding new dynamic origin: %s", origin)
-			webAuthn, sessionStore, err := createWebAuthnClient(origin)
-			return webAuthn, sessionStore, err
+		if _, exists := webAuthns[wildcardOrigin]; exists {
+			webAuthn, err := webauthn.New(&webauthn.Config{
+				RPDisplayName: configuration.RPDisplayName,
+				RPID:          configuration.RPID,
+				RPOrigins:     []string{origin},
+			})
+			return webAuthn, sessionStores[wildcardOrigin], err
 		}
 	}
 
