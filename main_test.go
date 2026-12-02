@@ -50,6 +50,38 @@ func TestWildcardOrigins(t *testing.T) {
 	}
 }
 
+// Run with -race: concurrent wildcard origins checks must not corrupt shared maps.
+func TestWildcardOriginsConcurrent(t *testing.T) {
+	resetState()
+
+	if _, _, err := createWebAuthnClient("https://*.example.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for i := range 200 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+
+			host := fmt.Sprintf("sub%d.example.com", i)
+
+			r := httptest.NewRequest("GET", "/", nil)
+			r.Host = host
+			r.Header.Set("X-Forwarded-Proto", "https")
+
+			_, store, err := checkOrigin(r)
+			if err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+			if store == nil {
+				t.Errorf("nil session store for host %s", host)
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
 // Run with -race: concurrent unauthenticated registrations must not corrupt shared maps.
 func TestConcurrentRegistrations(t *testing.T) {
 	resetState()
