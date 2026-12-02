@@ -8,11 +8,13 @@ rpDisplayName: "MyCompany"
 rpID: localhost
 
 ## rpOrigins - Required. Array of full origins used for accessing the proxy, including port if not 80/443.
-## This is a strict allow-list: requests arriving with any other origin are rejected.
+## This is an allow-list, with support for "*" wildcards. Requests arriving with any other origin are rejected.
 ## At least one origin must be configured or the proxy will refuse to start.
 rpOrigins:
-  - http://localhost:8080
-#  - https://service.example.com
+  - "http://localhost:8080"
+#  - "https://service.example.com"
+## A wildcard matches exactly one subdomain label, e.g. https://app.example.com but not https://a.b.example.com
+#  - "https://*.example.com"
 
 ## serverAddress - Address the proxy server should listen on (usually 127.0.0.1 or 0.0.0.0)
 ## Note, it should be 0.0.0.0 when running in Docker and network mode is not "host".

@@ -2,25 +2,91 @@ package main
 
 import (
 	"fmt"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
 	u "github.com/Quiq/webauthn_proxy/user"
+	util "github.com/Quiq/webauthn_proxy/util"
+
+	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/gorilla/sessions"
 )
 
 func resetState() {
+	configuration = Configuration{}
 	users = make(map[string]u.User)
 	registrations = make(map[string]u.User)
 	registrationTimes = make(map[string]time.Time)
+	webAuthns = make(map[string]*webauthn.WebAuthn)
+	sessionStores = make(map[string]*sessions.CookieStore)
 	loginVerifications = make(map[string]*LoginVerification)
+	logger = util.SetupLogging("webauthn_proxy", "info")
+}
+
+func TestWildcardOrigins(t *testing.T) {
+	resetState()
+
+	if _, _, err := createWebAuthnClient("https://*.example.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	for host, wantAllowed := range map[string]bool{
+		"app.example.com": true,
+		"example.com":     false,
+		"a.b.example.com": false,
+		"app.example.org": false,
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Host = host
+		r.Header.Set("X-Forwarded-Proto", "https")
+
+		_, _, err := checkOrigin(r)
+		allowed := (err == nil)
+		if allowed != wantAllowed {
+			t.Errorf("%s: wantAllowed=%v, allowed=%v", host, wantAllowed, allowed)
+		}
+	}
+}
+
+// Run with -race: concurrent wildcard origins checks must not corrupt shared maps.
+func TestWildcardOriginsConcurrent(t *testing.T) {
+	resetState()
+
+	if _, _, err := createWebAuthnClient("https://*.example.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for i := range 200 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+
+			host := fmt.Sprintf("sub%d.example.com", i)
+
+			r := httptest.NewRequest("GET", "/", nil)
+			r.Host = host
+			r.Header.Set("X-Forwarded-Proto", "https")
+
+			_, store, err := checkOrigin(r)
+			if err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+			if store == nil {
+				t.Errorf("nil session store for host %s", host)
+			}
+		}(i)
+	}
+	wg.Wait()
 }
 
 // Run with -race: concurrent unauthenticated registrations must not corrupt shared maps.
 func TestConcurrentRegistrations(t *testing.T) {
 	resetState()
 	var wg sync.WaitGroup
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -40,7 +106,7 @@ func TestConcurrentRegistrations(t *testing.T) {
 
 func TestPendingRegistrationsCapAndExpiry(t *testing.T) {
 	resetState()
-	for i := 0; i < maxPendingRegistrations; i++ {
+	for i := range maxPendingRegistrations {
 		if _, err := getOrCreateRegistrant(fmt.Sprintf("u%d", i)); err != nil {
 			t.Fatal(err)
 		}
