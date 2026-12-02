@@ -54,7 +54,7 @@ func TestWildcardOrigins(t *testing.T) {
 func TestConcurrentRegistrations(t *testing.T) {
 	resetState()
 	var wg sync.WaitGroup
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -74,7 +74,7 @@ func TestConcurrentRegistrations(t *testing.T) {
 
 func TestPendingRegistrationsCapAndExpiry(t *testing.T) {
 	resetState()
-	for i := 0; i < maxPendingRegistrations; i++ {
+	for i := range maxPendingRegistrations {
 		if _, err := getOrCreateRegistrant(fmt.Sprintf("u%d", i)); err != nil {
 			t.Fatal(err)
 		}
