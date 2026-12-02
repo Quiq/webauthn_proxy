@@ -749,7 +749,8 @@ func ProcessRegistrationAttestation(w http.ResponseWriter, r *http.Request) {
 	util.JSONResponse(w, successMessage, http.StatusOK)
 }
 
-// Check that the origin is in our configuration. If a wildcard origin is matched, a WebAuthn client is created dynamically
+// Check that the origin is in our configuration. If a wildcard origin is matched, a WebAuthn client is
+// created dynamically, but without caching it or mutating any shared maps
 func checkOrigin(r *http.Request) (*webauthn.WebAuthn, *sessions.CookieStore, error) {
 	// Try to determine the scheme, falling back to http
 	var scheme string
