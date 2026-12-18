@@ -243,6 +243,9 @@ func main() {
 	}
 	// Create one Webauthn config / Session store per origin.
 	for _, origin := range configuration.RPOrigins {
+		if err := validateWildcardOrigin(origin); err != nil {
+			logger.Fatalf("Configuration error: %s", err)
+		}
 		if _, _, err := createWebAuthnClient(origin); err != nil {
 			logger.Fatalf("Failed to create WebAuthn from config: %s", err)
 		}
@@ -772,7 +775,8 @@ func checkOrigin(r *http.Request) (*webauthn.WebAuthn, *sessions.CookieStore, er
 	// Check wildcard origin match. Note: this matches only exactly one
 	// subdomain label (e.g. "https://*.example.com" will match
 	// "https://app.example.com" but not "https://a.b.example.com")
-	if hostSub, hostRest, ok := strings.Cut(r.Host, "."); ok && hostSub != "" {
+	// Hostnames are case-insensitive, so match against the lowercased host.
+	if hostSub, hostRest, ok := strings.Cut(strings.ToLower(r.Host), "."); ok && hostSub != "" {
 		wildcardOrigin := fmt.Sprintf("%s://*.%s", scheme, hostRest)
 		if _, exists := webAuthns[wildcardOrigin]; exists {
 			webAuthn, err := webauthn.New(&webauthn.Config{
@@ -785,6 +789,22 @@ func checkOrigin(r *http.Request) (*webauthn.WebAuthn, *sessions.CookieStore, er
 	}
 
 	return nil, nil, fmt.Errorf("request origin %q is not a configured relying party origin", origin)
+}
+
+// validateWildcardOrigin checks the form of an rpOrigins entry that contains "*". Entries without
+// "*" are left as they are. A wildcard entry must be "http://*.<host>" or "https://*.<host>" in
+// lowercase, with no other "*", so that a typo fails at startup instead of silently never matching.
+func validateWildcardOrigin(origin string) error {
+	if !strings.Contains(origin, "*") {
+		return nil
+	}
+	scheme, rest, _ := strings.Cut(origin, "://")
+	domain, ok := strings.CutPrefix(rest, "*.")
+	if (scheme != "http" && scheme != "https") || !ok || domain == "" ||
+		strings.ContainsAny(domain, "*/") || origin != strings.ToLower(origin) {
+		return fmt.Errorf("invalid wildcard origin %q: expected the form \"https://*.example.com\" (lowercase, one leading \"*.\" only)", origin)
+	}
+	return nil
 }
 
 // createWebAuthnClient add webauthn client and session store per origin

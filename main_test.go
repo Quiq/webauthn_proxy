@@ -37,6 +37,7 @@ func TestWildcardOrigins(t *testing.T) {
 		"example.com":     false,
 		"a.b.example.com": false,
 		"app.example.org": false,
+		"App.Example.com": true,
 	} {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Host = host
@@ -46,6 +47,29 @@ func TestWildcardOrigins(t *testing.T) {
 		allowed := (err == nil)
 		if allowed != wantAllowed {
 			t.Errorf("%s: wantAllowed=%v, allowed=%v", host, wantAllowed, allowed)
+		}
+	}
+}
+
+func TestValidateWildcardOrigin(t *testing.T) {
+	for origin, wantValid := range map[string]bool{
+		"https://service.example.com": true, // not a wildcard, left alone
+		"https://192.168.0.123":       true, // not a wildcard, left alone
+		"https://*.example.com":       true,
+		"http://*.example.com:8080":   true,
+		"https://app*.example.com":    false,
+		"https://*":                   false,
+		"https://*.":                  false,
+		"https://*.*.example.com":     false,
+		"https://a.*.example.com":     false,
+		"https://*.example.com/path":  false,
+		"https://*.Example.com":       false,
+		"ftp://*.example.com":         false,
+		"*.example.com":               false,
+	} {
+		err := validateWildcardOrigin(origin)
+		if valid := (err == nil); valid != wantValid {
+			t.Errorf("%s: wantValid=%v, valid=%v (err: %v)", origin, wantValid, valid, err)
 		}
 	}
 }
