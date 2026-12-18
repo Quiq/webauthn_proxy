@@ -56,11 +56,18 @@ rpDisplayName: "MyCompany"          # Your organization name
 rpID: "example.com"                 # Your domain
 rpOrigins:                          # Allow-list of origins used to reach the proxy
   - "https://service.example.com"
+  - "https://*.example.com"         # Wildcards like this are supported
 ```
 
-`rpOrigins` is a strict allow-list and has no default. Requests whose origin is not listed
+`rpOrigins` is an allow-list (with support for `*` wildcards) and has no default. Requests whose origin is not listed
 are rejected, so the `Host` header cannot be used to spoof an origin. The proxy refuses to
 start if the list is empty.
+
+A wildcard entry such as `https://*.example.com` matches exactly one subdomain label and must be
+written in that form, or the proxy refuses to start. Use wildcards with care: the proxy then accepts
+a login performed on *any* matching subdomain, so a compromised subdomain (XSS, a dangling DNS
+record taken over by someone else, or user-hosted content) can be used to authenticate to the proxy.
+Prefer listing exact origins when you can.
 
 ### Common Options
 
