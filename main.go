@@ -20,7 +20,6 @@ import (
 	"github.com/gorilla/sessions"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/viper"
-	yaml "go.yaml.in/yaml/v3"
 )
 
 type Configuration struct {
@@ -42,12 +41,9 @@ type Configuration struct {
 	UsernameRegex             string
 	CookieSecure              bool
 	CookieDomain              string
-	CidrNetworks              map[string][]string `yaml:"cidrNetworks"`
-}
+	CidrNetworks              map[string][]string
 
-type CredentialsConfiguration struct {
-	CookieSecrets []string          `yaml:"cookie_session_secrets"`
-	Credentials   map[string]string `yaml:"user_credentials"`
+	CookieSessionSecrets []string `mapstructure:"cookie_session_secrets"`
 }
 
 type WebAuthnMessage struct {
@@ -93,7 +89,6 @@ var (
 	// stateMu guards users, registrations, registrationTimes and loginVerifications,
 	// which are mutated while serving concurrent requests.
 	stateMu            sync.Mutex
-	cookieSecrets      []string
 	webAuthns          map[string]*webauthn.WebAuthn
 	sessionStores      map[string]*sessions.CookieStore
 	loginVerifications map[string]*LoginVerification
@@ -120,8 +115,6 @@ func main() {
 	}
 
 	var err error
-	var credfile []byte
-	var credentialsConfig CredentialsConfiguration
 	// Standard error messages
 	loginError = WebAuthnMessage{Message: "Unable to login"}
 	cookieError = WebAuthnMessage{Message: "Missing or invalid session cookie"}
@@ -139,8 +132,6 @@ func main() {
 	viper.SetDefault("configpath", "./config")
 	viper.SetEnvPrefix("webauthn_proxy")
 	viper.BindEnv("configpath")
-	viper.SetConfigName("config")
-	viper.SetConfigType("yml")
 
 	viper.SetDefault("rpdisplayname", "MyCompany")
 	viper.SetDefault("rpid", "localhost")
@@ -157,25 +148,15 @@ func main() {
 	viper.SetDefault("cookiesecure", true)
 	viper.SetDefault("cookiedomain", "")
 
-	// Read in configuration file
 	configpath := viper.GetString("configpath")
-	viper.AddConfigPath(configpath)
-	logger.Infof("Reading config file %s/config.yml", configpath)
-	if err := viper.ReadInConfig(); err != nil {
-		logger.Fatalf("Error reading config file %s/config.yml: %s", configpath, err)
+
+	// Read configuration from all the YAML files
+	userCredentials, err := loadConfiguration(configpath, logger)
+	if err != nil {
+		logger.Fatalf("Unable to load configuration: %s", err)
 	}
 	if err = viper.Unmarshal(&configuration); err != nil {
-		logger.Fatalf("Unable to decode config file into struct: %s", err)
-	}
-	// Read in credentials file
-	credentialspath := filepath.Join(configpath, "credentials.yml")
-	logger.Infof("Reading credentials file %s", credentialspath)
-
-	if credfile, err = os.ReadFile(credentialspath); err != nil {
-		logger.Fatalf("Unable to read credential file %s %v", credentialspath, err)
-	}
-	if err = yaml.Unmarshal(credfile, &credentialsConfig); err != nil {
-		logger.Fatalf("Unable to parse YAML credential file %s %v", credentialspath, err)
+		logger.Fatalf("Unable to unmarshal Viper configuration: %s", err)
 	}
 
 	logger.Debugf("Configuration: %+v\n", configuration)
@@ -190,17 +171,17 @@ func main() {
 		logger.Fatal("Invalid session hard timeout, must be > session soft timeout")
 	}
 
-	cookieSecrets = credentialsConfig.CookieSecrets
-	if len(cookieSecrets) == 0 {
-		logger.Warnf("You did not set any cookie_session_secrets in credentials.yml.")
+	if len(configuration.CookieSessionSecrets) == 0 {
+		logger.Warnf("You did not set any cookie_session_secrets in your configuration files.")
 		logger.Warnf("So it will be dynamic and your cookie sessions will not persist proxy restart.")
-		logger.Warnf("Generate one using `-generate-secret` flag and add to credentials.yml.")
+		logger.Warnf("Generate one using `-generate-secret` flag and add it to a YAML file in %s.", configpath)
 	}
-	if len(cookieSecrets) > 0 && cookieSecrets[0] == "your-own-cookie-secret" {
-		logger.Warnf("You did not set any valid cookie_session_secrets in credentials.yml.")
-		logger.Fatalf("Generate one using `-generate-secret` flag and add to credentials.yml.")
+	if len(configuration.CookieSessionSecrets) > 0 && configuration.CookieSessionSecrets[0] == "your-own-cookie-secret" {
+		logger.Warnf("You did not set any valid cookie_session_secrets in your configuration files.")
+		logger.Fatalf("Generate one using `-generate-secret` flag and add it to a YAML file in %s.", configpath)
 	}
-	for username, credential := range credentialsConfig.Credentials {
+
+	for username, credential := range userCredentials {
 		unmarshaledUser, err := u.UnmarshalUser(credential)
 		if err != nil {
 			logger.Fatalf("Error unmarshalling user credential %s: %s", username, err)
@@ -229,7 +210,7 @@ func main() {
 	fmt.Printf("Username Regex: %s\n", configuration.UsernameRegex)
 	fmt.Printf("Cookie secure: %v\n", configuration.CookieSecure)
 	fmt.Printf("Cookie domain: %s\n", configuration.CookieDomain)
-	fmt.Printf("Cookie secrets: %d\n", len(cookieSecrets))
+	fmt.Printf("Cookie secrets: %d\n", len(configuration.CookieSessionSecrets))
 	fmt.Printf("User credentials: %d\n", len(users))
 	fmt.Println()
 	if configuration.TestMode {
@@ -821,10 +802,10 @@ func createWebAuthnClient(origin string) (*webauthn.WebAuthn, *sessions.CookieSt
 
 	var stringKeys []string
 	var byteKeyPairs [][]byte
-	if len(cookieSecrets) == 0 {
+	if len(configuration.CookieSessionSecrets) == 0 {
 		stringKeys = []string{util.GenChallenge()}
 	} else {
-		stringKeys = cookieSecrets
+		stringKeys = configuration.CookieSessionSecrets
 	}
 	// Each keypair consists of auth key and enc key.
 	// If auth or enc key is changed all users will have to re-login.

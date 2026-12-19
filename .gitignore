@@ -1,3 +1,5 @@
 .DS_Store
 webauthn_proxy
 config/credentials.yml
+config/cookie-secrets.yml
+config/user-credentials.yml

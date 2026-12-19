@@ -33,7 +33,7 @@ func GetUsername(r *http.Request, regex string) (string, error) {
 }
 
 // Marshal object to JSON and write response
-func JSONResponse(w http.ResponseWriter, d interface{}, c int) {
+func JSONResponse(w http.ResponseWriter, d any, c int) {
 	dj, err := json.Marshal(d)
 	if err != nil {
 		http.Error(w, "Error creating JSON response", http.StatusInternalServerError)
@@ -105,7 +105,7 @@ func GenChallenge() string {
 	return base64.RawURLEncoding.EncodeToString(challenge)
 }
 
-func PrettyPrint(data interface{}) {
+func PrettyPrint(data any) {
 	var p []byte
 	p, err := json.MarshalIndent(data, "", "\t")
 	if err != nil {

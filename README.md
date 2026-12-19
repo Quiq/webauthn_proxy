@@ -17,7 +17,7 @@ docker run --rm -ti -p 8080:8080 quiq/webauthn_proxy:latest
 # With custom config
 docker run --rm -ti -p 8080:8080 -v /path/to/config:/opt/config:ro quiq/webauthn_proxy:latest
 
-# Generate cookie secret for credentials.yml
+# Generate cookie secret for your configuration
 docker run --rm --log-driver=none quiq/webauthn_proxy:latest -generate-secret
 ```
 
@@ -36,15 +36,16 @@ go build -o webauthn_proxy . && chmod +x webauthn_proxy
 
 1. **Configuration**: Create `config/config.yml` with your settings (see [Configuration](#configuration)).
    `rpOrigins` is required, the proxy will not start without it.
-2. **Credentials**: Create your credentials file from the example:
+2. **Credentials**: Create a credentials file. You can use the example as starting point:
 
    ```bash
    cp config/credentials.yml.example config/credentials.yml
    ```
 
-   `config/credentials.yml` is git-ignored, as it holds your cookie secrets and user credentials.
+   Alternatively, you can separate cookie secrets and user credentials into independent files. See the [Multiple configuration files](#multiple-configuration-files) section below.
+
 3. **Register**: Visit `http://localhost:8080/webauthn/register`
-4. **Add User**: Copy the generated credential to `credentials.yml` and restart
+4. **Add User**: Copy the generated credential into the YAML file containing `user_credentials` (e.g. `config/credentials.yml`) and restart
 5. **Login**: Visit `http://localhost:8080/webauthn/login`
 
 ## Configuration
@@ -78,6 +79,61 @@ Prefer listing exact origins when you can.
 - `sessionSoftTimeoutSeconds`: Session timeout (default: 28800 / 8 hours)
 
 [Full configuration options](config/config.yml)
+
+### Multiple configuration files
+
+The proxy automatically loads all `*.yml` and `*.yaml` files from the
+**configuration directory** (default: `./config`).
+
+This allows you to organize your configuration into as many files as needed.
+For example, you can separate cookie secrets and user credentials:
+
+`config/config.yml`:
+
+```yaml
+rpDisplayName: "MyCompany"
+rpID: "example.com"
+rpOrigins:
+  - "https://service.example.com"
+```
+
+`config/cookie-secrets.yml`:
+
+```yaml
+cookie_session_secrets:
+  - your-generated-cookie-secret
+```
+
+`config/user-credentials.yml`:
+
+```yaml
+user_credentials:
+  John@example.com: encoded-credential-for-john
+  jane@example.com: encoded-credential-for-jane
+```
+
+This separation allows system administrators to apply different filesystem
+permissions to the cookie secrets and user credentials files.
+
+#### File loading and merge rules
+
+Configuration files are **processed alphabetically by filename**.
+
+The following rules apply:
+
+- All `*.yml` and `*.yaml` files in the configuration directory are loaded
+- Subdirectories and non-YAML files are ignored
+- Configuration is merged by **root-level keys**; when the same root-level
+  key is defined in multiple files, the entire value from the
+  **alphabetically later** file replaces the previous value
+- Duplicate settings generate a warning in the application logs
+
+For example, if `cfg01.yml` and `cfg02.yml` both define `cookieSecure`,
+the value in `cfg02.yml` takes precedence.
+
+> [!IMPORTANT]
+> Usernames in `user_credentials` are **case-sensitive**. The proxy preserves
+> their original capitalization when loading credentials.
 
 ## Integration
 
