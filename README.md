@@ -17,7 +17,7 @@ docker run --rm -ti -p 8080:8080 quiq/webauthn_proxy:latest
 # With custom config
 docker run --rm -ti -p 8080:8080 -v /path/to/config:/opt/config:ro quiq/webauthn_proxy:latest
 
-# Generate cookie secret for credentials.yml
+# Generate cookie secret for your configuration
 docker run --rm --log-driver=none quiq/webauthn_proxy:latest -generate-secret
 ```
 
@@ -36,15 +36,16 @@ go build -o webauthn_proxy . && chmod +x webauthn_proxy
 
 1. **Configuration**: Create `config/config.yml` with your settings (see [Configuration](#configuration)).
    `rpOrigins` is required, the proxy will not start without it.
-2. **Credentials**: Create your credentials file from the example:
+2. **Credentials**: Create a credentials file. You can use the example as starting point:
 
    ```bash
    cp config/credentials.yml.example config/credentials.yml
    ```
 
-   `config/credentials.yml` is git-ignored, as it holds your cookie secrets and user credentials.
+   Alternatively, you can separate cookie secrets and user credentials into independent files. See the [Multiple configuration files](#multiple-configuration-files) section below.
+
 3. **Register**: Visit `http://localhost:8080/webauthn/register`
-4. **Add User**: Copy the generated credential to `credentials.yml` and restart
+4. **Add User**: Copy the generated credential into the YAML file containing `user_credentials` (e.g. `config/credentials.yml`) and restart
 5. **Login**: Visit `http://localhost:8080/webauthn/login`
 
 ## Configuration
