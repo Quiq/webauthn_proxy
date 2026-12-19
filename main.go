@@ -41,8 +41,7 @@ type Configuration struct {
 	UsernameRegex             string
 	CookieSecure              bool
 	CookieDomain              string
-	CidrNetworks              map[string][]string `yaml:"cidrNetworks"`
-}
+	CidrNetworks              map[string][]string
 
 	CookieSessionSecrets []string `mapstructure:"cookie_session_secrets"`
 }
