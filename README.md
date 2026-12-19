@@ -80,6 +80,61 @@ Prefer listing exact origins when you can.
 
 [Full configuration options](config/config.yml)
 
+### Multiple configuration files
+
+The proxy automatically loads all `*.yml` and `*.yaml` files from the
+**configuration directory** (default: `./config`).
+
+This allows you to organize your configuration into as many files as needed.
+For example, you can separate cookie secrets and user credentials:
+
+`config/config.yml`:
+
+```yaml
+rpDisplayName: "MyCompany"
+rpID: "example.com"
+rpOrigins:
+  - "https://service.example.com"
+```
+
+`config/cookie-secrets.yml`:
+
+```yaml
+cookie_session_secrets:
+  - your-generated-cookie-secret
+```
+
+`config/user-credentials.yml`:
+
+```yaml
+user_credentials:
+  John@example.com: encoded-credential-for-john
+  jane@example.com: encoded-credential-for-jane
+```
+
+This separation allows system administrators to apply different filesystem
+permissions to the cookie secrets and user credentials files.
+
+#### File loading and merge rules
+
+Configuration files are **processed alphabetically by filename**.
+
+The following rules apply:
+
+- All `*.yml` and `*.yaml` files in the configuration directory are loaded
+- Subdirectories and non-YAML files are ignored
+- Configuration is merged by **root-level keys**; when the same root-level
+  key is defined in multiple files, the entire value from the
+  **alphabetically later** file replaces the previous value
+- Duplicate settings generate a warning in the application logs
+
+For example, if `cfg01.yml` and `cfg02.yml` both define `cookieSecure`,
+the value in `cfg02.yml` takes precedence.
+
+> [!IMPORTANT]
+> Usernames in `user_credentials` are **case-sensitive**. The proxy preserves
+> their original capitalization when loading credentials.
+
 ## Integration
 
 ### NGinx
