@@ -123,13 +123,13 @@ The following rules apply:
 
 - All `*.yml` and `*.yaml` files in the configuration directory are loaded
 - Subdirectories and non-YAML files are ignored
-- Configuration is merged by **root-level keys**; when the same root-level
-  key is defined in multiple files, the entire value from the
-  **alphabetically later** file replaces the previous value
-- Duplicate settings generate a warning in the application logs
+- Configuration is merged by **root-level keys**
+- Each root-level key may be defined in **only one file** (keys are compared
+  case-insensitively); the proxy refuses to start if a key is defined twice
 
-For example, if `cfg01.yml` and `cfg02.yml` both define `cookieSecure`,
-the value in `cfg02.yml` takes precedence.
+For example, if `config.yml` and `cookie-secrets.yml` both define
+`cookie_session_secrets`, the proxy exits with an error naming both files.
+Likewise, keep all `user_credentials` in a single file.
 
 > [!IMPORTANT]
 > Usernames in `user_credentials` are **case-sensitive**. The proxy preserves

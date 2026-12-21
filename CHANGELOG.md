@@ -1,5 +1,18 @@
 ## Changelog
 
+### Unreleased
+
+* Support wildcard origins in `rpOrigins`, e.g. `https://*.example.com`. A wildcard matches exactly
+  one subdomain label and must be written in that form, or the proxy refuses to start. Use with care:
+  any matching subdomain can then be used to log in to the proxy. Prefer exact origins when you can.
+* All `*.yml` and `*.yaml` files in the config directory are now loaded and merged, so settings,
+  cookie secrets and user credentials can be kept in separate files. Existing `config.yml` +
+  `credentials.yml` setups keep working.
+* A root-level key defined in more than one config file is now a startup error, instead of one file
+  silently overriding another. Check for leftover YAML files in the config directory when upgrading.
+* `credentials.yml` is no longer required; without cookie secrets the proxy starts with dynamic ones,
+  as before.
+
 ### 0.7 (2026-11-23)
 
 * **Security:** fix a denial of service where concurrent requests to the unauthenticated

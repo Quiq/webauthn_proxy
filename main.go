@@ -159,8 +159,10 @@ func main() {
 		logger.Fatalf("Unable to unmarshal Viper configuration: %s", err)
 	}
 
-	logger.Debugf("Configuration: %+v\n", configuration)
-	logger.Debugf("Viper AllSettings: %+v\n", viper.AllSettings())
+	// Do not log cookie secrets
+	debugConfiguration := configuration
+	debugConfiguration.CookieSessionSecrets = nil
+	logger.Debugf("Configuration (cookie secrets omitted): %+v\n", debugConfiguration)
 
 	// Ensure that session soft timeout <= hard timeout
 	if configuration.SessionSoftTimeoutSeconds < 1 {

@@ -17,9 +17,9 @@ import (
 // separately because usernames are case-sensitive (e.g. "John@example.com"),
 // but Viper normalizes map keys to lowercase.
 //
-// Files are processed alphabetically. Later files override earlier values.
-// Configuration is merged at the root level; nested maps and lists are
-// replaced rather than recursively merged.
+// Files are processed alphabetically. Each root-level key (compared
+// case-insensitively) may be defined in only one file; a duplicate key is an
+// error, so that no file can silently replace a value from another one.
 func loadConfiguration(configPath string, logger *logrus.Entry) (map[string]string, error) {
 	entries, err := os.ReadDir(configPath)
 	if err != nil {
@@ -45,6 +45,7 @@ func loadConfiguration(configPath string, logger *logrus.Entry) (map[string]stri
 	}
 
 	config := make(map[string]any)
+	keySources := make(map[string]string) // normalized key -> file that defined it
 
 	for _, filename := range filenames {
 		logger.Infof("Loading configuration file %s", filename)
@@ -67,14 +68,21 @@ func loadConfiguration(configPath string, logger *logrus.Entry) (map[string]stri
 			// Viper treats setting names as case-insensitive
 			normalizedKey := strings.ToLower(key)
 
-			if _, exists := config[normalizedKey]; exists {
-				logger.Warnf(
-					"Configuration setting %q is defined multiple times; overriding previous value",
-					key,
+			if source, exists := keySources[normalizedKey]; exists {
+				if source == filename {
+					return nil, fmt.Errorf(
+						"configuration setting %q is defined more than once in %s",
+						key, filename,
+					)
+				}
+				return nil, fmt.Errorf(
+					"configuration setting %q is defined in both %s and %s; define it in only one file",
+					key, source, filename,
 				)
 			}
 
 			config[normalizedKey] = value
+			keySources[normalizedKey] = filename
 		}
 	}
 

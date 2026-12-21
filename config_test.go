@@ -19,21 +19,16 @@ rpDisplayName: MyCompany
 rpID: example.com
 rpOrigins:
   - https://example.com
+`,
+		"cookie-secrets.yml": `
 cookie_session_secrets:
   - first-secret
-user_credentials:
-  John@example.com: credential-john
-`,
-		"credentials.yml": `
-cookie_session_secrets:
   - second-secret
-user_credentials:
-  jane@example.com: credential-jane
 `,
-		"extra.yaml": `
+		"user-credentials.yaml": `
 testMode: true
 user_credentials:
-  John@example.com: updated-credential-john
+  John@example.com: credential-john
   john@example.com: credential-john-lowercase
 `,
 	}
@@ -57,7 +52,7 @@ user_credentials:
 	if !reflect.DeepEqual(
 		userCredentials,
 		map[string]string{
-			"John@example.com": "updated-credential-john",
+			"John@example.com": "credential-john",
 			"john@example.com": "credential-john-lowercase",
 		},
 	) {
@@ -75,7 +70,7 @@ user_credentials:
 
 	if !reflect.DeepEqual(
 		configuration.CookieSessionSecrets,
-		[]string{"second-secret"},
+		[]string{"first-secret", "second-secret"},
 	) {
 		t.Errorf("unexpected cookie session secrets: %v", configuration.CookieSessionSecrets)
 	}
@@ -177,6 +172,53 @@ user_credentials:
 			_, err := loadConfiguration(configPath, logger)
 			if err == nil {
 				t.Fatal("expected an error")
+			}
+		})
+	}
+}
+
+func TestLoadConfigurationRejectsDuplicateKeys(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+	}{
+		{
+			name: "same key in two files",
+			files: map[string]string{
+				"credentials.yml":      "user_credentials:\n  jane@example.com: credential-jane\n",
+				"user-credentials.yml": "user_credentials:\n  John@example.com: credential-john\n",
+			},
+		},
+		{
+			name: "same key with different case in two files",
+			files: map[string]string{
+				"a.yml": "cookieSecure: true\n",
+				"b.yml": "cookiesecure: false\n",
+			},
+		},
+		{
+			name: "same key with different case in one file",
+			files: map[string]string{
+				"config.yml": "cookieSecure: true\ncookiesecure: false\n",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			configPath := t.TempDir()
+
+			for name, content := range tt.files {
+				if err := os.WriteFile(filepath.Join(configPath, name), []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			viper.Reset()
+
+			logger := logrus.NewEntry(logrus.New())
+			if _, err := loadConfiguration(configPath, logger); err == nil {
+				t.Fatal("expected an error for duplicate configuration key")
 			}
 		})
 	}
