@@ -32,7 +32,7 @@ func NewUser(name string) *User {
 func (u User) CredentialById(id []byte) (*webauthn.Credential, error) {
 	var result *webauthn.Credential
 	for _, cred := range u.Credentials {
-		if bytes.Compare(cred.ID, id) == 0 {
+		if bytes.Equal(cred.ID, id) {
 			result = &cred
 			break
 		}
