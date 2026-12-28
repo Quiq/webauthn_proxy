@@ -1,6 +1,6 @@
 ## Changelog
 
-### Unreleased
+### 0.8 (2026-12-28)
 
 * **Security:** a login challenge can now be used only once and expires after 5 minutes. Before, a
   captured login request (cookie + assertion) could be replayed to get new sessions without the

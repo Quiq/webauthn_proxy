@@ -1,11 +1,11 @@
-FROM golang:1.27.4-alpine3.24 AS builder
+FROM golang:1.27.5-alpine3.25 AS builder
 
 WORKDIR /opt/src
 ADD . /opt/src
 RUN go build -o /opt/webauthn_proxy .
 
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 WORKDIR /opt
 ADD config /opt/config
