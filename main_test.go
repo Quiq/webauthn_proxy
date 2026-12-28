@@ -22,6 +22,8 @@ func resetState() {
 	webAuthns = make(map[string]*webauthn.WebAuthn)
 	sessionStores = make(map[string]*sessions.CookieStore)
 	loginVerifications = make(map[string]*LoginVerification)
+	usedChallenges = make(map[string]time.Time)
+	startTime = time.Now()
 	logger = util.SetupLogging("webauthn_proxy", "info")
 }
 
