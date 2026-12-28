@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,6 +77,8 @@ const (
 	registrationTTL             = 15 * time.Minute
 	maxPendingRegistrations     = 1000
 	staticPath                  = "static/"
+	maxHeaderBytes              = 64 << 10
+	maxBodyBytes                = 256 << 10
 )
 
 var (
@@ -259,7 +262,16 @@ func main() {
 
 	listenAddress := fmt.Sprintf("%s:%s", configuration.ServerAddress, configuration.ServerPort)
 	logger.Infof("Starting server at %s", listenAddress)
-	logger.Fatal(http.ListenAndServe(listenAddress, r))
+	server := &http.Server{
+		Addr:              listenAddress,
+		Handler:           http.MaxBytesHandler(r, maxBodyBytes),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    maxHeaderBytes,
+	}
+	logger.Fatal(server.ListenAndServe())
 }
 
 // Root page
@@ -278,7 +290,7 @@ func HandleAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session, err := sessionStore.Get(r, configuration.SessionCookieName)
+	session, err := getSession(sessionStore, r)
 	if err != nil {
 		logger.Errorf("Error getting session from session store during user auth handler: %s", err)
 		util.JSONResponse(w, authError, http.StatusInternalServerError)
@@ -289,24 +301,9 @@ func HandleAuth(w http.ResponseWriter, r *http.Request) {
 		util.JSONResponse(w, authError, http.StatusUnauthorized)
 		return
 	}
-	username := session.Values["authenticated_user"].(string)
-	if !sessionOriginAllowed(session, r) {
-		logger.Warnf("Rejecting user %s session on %s, it was not issued for this origin", username, requestOrigin(r))
-		util.ExpireWebauthnSession(session, r, w)
-		util.JSONResponse(w, authError, http.StatusUnauthorized)
-		return
-	}
-	if time.Now().Unix()-session.Values["authenticated_time"].(int64) >= int64(configuration.SessionHardTimeoutSeconds) {
-		// Session has exceeded the hard limit
-		logger.Debugf("Expiring user %s session expired by hard limit", username)
-		util.ExpireWebauthnSession(session, r, w)
-		util.JSONResponse(w, authError, http.StatusUnauthorized)
-		return
-	}
-	userIP := session.Values["authenticated_ip"].(string)
-	if userIP != util.GetUserIP(r) {
-		// User IP mismatches, let use to re-login
-		logger.Debugf("Invalidating user %s session coming from %s while session was created from %s", username, util.GetUserIP(r), userIP)
+	username, _ := session.Values["authenticated_user"].(string)
+	if err := validateSession(session, r); err != nil {
+		logger.Infof("Expiring user %s session: %s", username, err)
 		util.ExpireWebauthnSession(session, r, w)
 		util.JSONResponse(w, authError, http.StatusUnauthorized)
 		return
@@ -327,7 +324,7 @@ func HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session, err := sessionStore.Get(r, configuration.SessionCookieName)
+	session, err := getSession(sessionStore, r)
 	if err != nil {
 		logger.Errorf("Error getting session from session store during login handler: %s", err)
 		util.JSONResponse(w, cookieError, http.StatusInternalServerError)
@@ -336,7 +333,17 @@ func HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 	// Prevents html caching because this page serves two different pages.
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, post-check=0, pre-check=0")
-	if auth, ok := session.Values["authenticated"].(bool); !ok || !auth || !sessionOriginAllowed(session, r) {
+	auth, _ := session.Values["authenticated"].(bool)
+	if auth {
+		// Apply the same checks as /webauthn/auth. Otherwise a session refused there would be
+		// taken as a valid one here and the user would be redirected back and forth forever.
+		if err := validateSession(session, r); err != nil {
+			logger.Infof("Expiring session on the login page: %s", err)
+			util.ExpireWebauthnSession(session, r, w)
+			auth = false
+		}
+	}
+	if !auth {
 		content, err := os.ReadFile(filepath.Join(staticPath, "login.html"))
 		if err != nil {
 			util.JSONResponse(w, loginError, http.StatusNotFound)
@@ -349,10 +356,13 @@ func HandleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if redirectUrl := r.URL.Query().Get("redirect_url"); redirectUrl != "" {
-		http.Redirect(w, r, redirectUrl, http.StatusTemporaryRedirect)
-	} else {
-		http.ServeFile(w, r, filepath.Join(staticPath, "authenticated.html"))
+		if redirectAllowed(redirectUrl) {
+			http.Redirect(w, r, redirectUrl, http.StatusTemporaryRedirect)
+			return
+		}
+		logger.Warnf("Ignoring redirect_url %q, it is neither a local path nor one of rpOrigins", redirectUrl)
 	}
+	http.ServeFile(w, r, filepath.Join(staticPath, "authenticated.html"))
 }
 
 // /webauthn/logout - Logout page
@@ -364,7 +374,7 @@ func HandleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	session, err := sessionStore.Get(r, configuration.SessionCookieName)
+	session, err := getSession(sessionStore, r)
 	if err == nil {
 		util.ExpireWebauthnSession(session, r, w)
 	}
@@ -490,7 +500,7 @@ func GetCredentialRequestOptions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Store Webauthn session data
-	session, err := sessionStore.Get(r, configuration.SessionCookieName)
+	session, err := getSession(sessionStore, r)
 	if err != nil {
 		logger.Errorf("Error getting session from session store during login: %s", err)
 		util.JSONResponse(w, loginError, http.StatusInternalServerError)
@@ -534,7 +544,7 @@ func ProcessLoginAssertion(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Load the session data
-	session, err := sessionStore.Get(r, configuration.SessionCookieName)
+	session, err := getSession(sessionStore, r)
 	if err != nil {
 		logger.Errorf("Error getting session from session store during login: %s", err)
 		util.JSONResponse(w, loginError, http.StatusInternalServerError)
@@ -657,7 +667,7 @@ func GetCredentialCreationOptions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Store session data as marshaled JSON
-	session, err := sessionStore.Get(r, configuration.SessionCookieName)
+	session, err := getSession(sessionStore, r)
 	if err != nil {
 		logger.Errorf("Error getting session from session store during registration: %s", err)
 		util.JSONResponse(w, registrationError, http.StatusInternalServerError)
@@ -703,7 +713,7 @@ func ProcessRegistrationAttestation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Load the session data
-	session, err := sessionStore.Get(r, configuration.SessionCookieName)
+	session, err := getSession(sessionStore, r)
 	if err != nil {
 		logger.Errorf("Error getting session from session store during registration: %s", err)
 		util.JSONResponse(w, registrationError, http.StatusInternalServerError)
@@ -815,6 +825,54 @@ func updateSignCount(username string, credentialID []byte, signCount uint32) err
 	return nil
 }
 
+// getSession returns the session of the request. A cookie that cannot be decoded, e.g. because it is
+// older than the soft timeout or cookie_session_secrets have changed, counts as no session at all.
+func getSession(store *sessions.CookieStore, r *http.Request) (*sessions.Session, error) {
+	session, err := store.Get(r, configuration.SessionCookieName)
+	if err != nil && session != nil {
+		logger.Debugf("Ignoring invalid session cookie: %s", err)
+		session.Values = make(map[any]any)
+		return session, nil
+	}
+	return session, err
+}
+
+// validateSession checks that an authenticated session may still be used for the request.
+func validateSession(session *sessions.Session, r *http.Request) error {
+	if !sessionOriginAllowed(session, r) {
+		return fmt.Errorf("not issued for origin %s", requestOrigin(r))
+	}
+	authTime, ok := session.Values["authenticated_time"].(int64)
+	if !ok || time.Now().Unix()-authTime >= int64(configuration.SessionHardTimeoutSeconds) {
+		return fmt.Errorf("hard timeout exceeded")
+	}
+	if ip, ok := session.Values["authenticated_ip"].(string); !ok || ip != util.GetUserIP(r) {
+		return fmt.Errorf("created from IP %s but used from %s", ip, util.GetUserIP(r))
+	}
+	return nil
+}
+
+// redirectAllowed reports whether it is safe to send the user to the target after login: it must be
+// a path on the same host or a URL on one of the configured origins.
+func redirectAllowed(target string) bool {
+	// Browsers treat a backslash as a slash
+	if strings.Contains(target, "\\") {
+		return false
+	}
+	u, err := url.Parse(target)
+	if err != nil || u.User != nil {
+		return false
+	}
+	if u.Scheme == "" && u.Host == "" {
+		return strings.HasPrefix(target, "/") && !strings.HasPrefix(target, "//")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	_, ok := matchOrigin(u.Scheme, u.Host)
+	return ok
+}
+
 // sessionOriginAllowed reports whether an authenticated session may be used on the request origin.
 // Sessions are shared between origins only when cookieDomain is set.
 func sessionOriginAllowed(session *sessions.Session, r *http.Request) bool {
@@ -846,36 +904,46 @@ func ceremonyTimeouts() webauthn.TimeoutsConfig {
 	return webauthn.TimeoutsConfig{Login: timeout, Registration: timeout}
 }
 
-// Check that the origin is in our configuration. If a wildcard origin is matched, a WebAuthn client is
-// created dynamically, but without caching it or mutating any shared maps
-func checkOrigin(r *http.Request) (*webauthn.WebAuthn, *sessions.CookieStore, error) {
-	scheme := requestScheme(r)
-	origin := fmt.Sprintf("%s://%s", scheme, r.Host)
-
+// matchOrigin returns the entry of rpOrigins that the origin matches, which can be a wildcard one.
+func matchOrigin(scheme, host string) (string, bool) {
 	// Check exact origin match
-	if webAuthn, exists := webAuthns[origin]; exists {
-		sessionStore := sessionStores[origin]
-		return webAuthn, sessionStore, nil
+	origin := fmt.Sprintf("%s://%s", scheme, host)
+	if _, exists := webAuthns[origin]; exists {
+		return origin, true
 	}
 
 	// Check wildcard origin match. Note: this matches only exactly one
 	// subdomain label (e.g. "https://*.example.com" will match
 	// "https://app.example.com" but not "https://a.b.example.com")
 	// Hostnames are case-insensitive, so match against the lowercased host.
-	if hostSub, hostRest, ok := strings.Cut(strings.ToLower(r.Host), "."); ok && hostSub != "" {
+	if hostSub, hostRest, ok := strings.Cut(strings.ToLower(host), "."); ok && hostSub != "" {
 		wildcardOrigin := fmt.Sprintf("%s://*.%s", scheme, hostRest)
 		if _, exists := webAuthns[wildcardOrigin]; exists {
-			webAuthn, err := webauthn.New(&webauthn.Config{
-				RPDisplayName: configuration.RPDisplayName,
-				RPID:          configuration.RPID,
-				RPOrigins:     []string{origin},
-				Timeouts:      ceremonyTimeouts(),
-			})
-			return webAuthn, sessionStores[wildcardOrigin], err
+			return wildcardOrigin, true
 		}
 	}
+	return "", false
+}
 
-	return nil, nil, fmt.Errorf("request origin %q is not a configured relying party origin", origin)
+// Check that the origin is in our configuration. If a wildcard origin is matched, a WebAuthn client is
+// created dynamically, but without caching it or mutating any shared maps
+func checkOrigin(r *http.Request) (*webauthn.WebAuthn, *sessions.CookieStore, error) {
+	origin := fmt.Sprintf("%s://%s", requestScheme(r), r.Host)
+	matched, ok := matchOrigin(requestScheme(r), r.Host)
+	if !ok {
+		return nil, nil, fmt.Errorf("request origin %q is not a configured relying party origin", origin)
+	}
+	if matched == origin {
+		return webAuthns[matched], sessionStores[matched], nil
+	}
+
+	webAuthn, err := webauthn.New(&webauthn.Config{
+		RPDisplayName: configuration.RPDisplayName,
+		RPID:          configuration.RPID,
+		RPOrigins:     []string{origin},
+		Timeouts:      ceremonyTimeouts(),
+	})
+	return webAuthn, sessionStores[matched], err
 }
 
 // validateWildcardOrigin checks the form of an rpOrigins entry that contains "*". Entries without
@@ -930,6 +998,8 @@ func createWebAuthnClient(origin string) (*webauthn.WebAuthn, *sessions.CookieSt
 		HttpOnly: true,
 		Secure:   configuration.CookieSecure,
 	}
+	// Enforce the soft timeout on the server too, not only through the cookie lifetime in the browser
+	sessionStore.MaxAge(configuration.SessionSoftTimeoutSeconds)
 	sessionStores[origin] = sessionStore
 	return webAuthn, sessionStore, nil
 }

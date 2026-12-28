@@ -142,18 +142,38 @@ Likewise, keep all `user_credentials` in a single file.
 ```nginx
 location / {
     auth_request /webauthn/auth;
-    error_page 401 = /webauthn/login?redirect_url=$uri;
+    # Pass on the session cookie, so that activity prolongs the session.
+    auth_request_set $webauthn_cookie $upstream_http_set_cookie;
+    add_header Set-Cookie $webauthn_cookie;
+    # Use a full URL here to make it an external redirect.
+    error_page 401 = $scheme://$http_host/webauthn/login?redirect_url=$request_uri;
     # ...
+}
+
+# For internal use only, call it directly on the proxy address.
+location = /webauthn/verify {
+    deny all;
 }
 
 location /webauthn/ {
     proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header Host $http_host;
     proxy_pass http://127.0.0.1:8080;
 }
 ```
 
+Sessions are bound to the client IP address, which the proxy takes from `X-Forwarded-For`. Always set
+this header as above, otherwise clients can send their own value. If NGINX is itself behind a load
+balancer, configure `set_real_ip_from` and `real_ip_header` to have the right `$remote_addr`.
+
+After login the user is sent to `redirect_url` only if it is a local path or a URL on one of `rpOrigins`.
+
 ### OpenResty (with OAuth2 Proxy)
+
+This example expects users to register their passkeys with the email address used for OAuth2 as the
+username. Keep the comparison of the two: without it, any registered passkey would be accepted as the
+second factor for any OAuth2 user.
 
 ```nginx
 location / {
@@ -166,11 +186,15 @@ location / {
         h:set_timeout(5 * 1000)
         local url = "http://127.0.0.1:8080/webauthn/auth"
         ngx.req.set_header("X-Forwarded-Proto", ngx.var.scheme)
+        ngx.req.set_header("X-Forwarded-For", ngx.var.remote_addr)
         ngx.req.set_header("Host", ngx.var.host)
         local res, err = h:request_uri(url, {method = "GET", headers = ngx.req.get_headers()})
         if err or not res or res.status ~= 200 then
-            ngx.redirect("/webauthn/login?redirect_url=" .. ngx.var.request_uri .. "&default_username=" .. ngx.var.email)
-            ngx.exit(ngx.HTTP_OK)
+            return ngx.redirect("/webauthn/login?redirect_url=" .. ngx.escape_uri(ngx.var.request_uri) .. "&default_username=" .. ngx.escape_uri(ngx.var.email))
+        end
+        if res.headers["X-Authenticated-User"] ~= ngx.var.email then
+            -- Logged in with a passkey of another user
+            return ngx.redirect("/webauthn/logout")
         end
     }
     # ...
@@ -178,6 +202,7 @@ location / {
 
 location /webauthn/ {
     proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header Host $host;
     proxy_pass http://127.0.0.1:8080;
 }

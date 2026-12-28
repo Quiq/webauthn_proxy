@@ -7,6 +7,9 @@
   passkey, even after logout, the session hard timeout or a proxy restart.
 * **Security:** a session is now accepted only on the origin it was issued on, unless `cookieDomain`
   is set. Users have to log in again after upgrading if `cookieDomain` is not set.
+* **Security:** `redirect_url` on the login page is now followed only if it is a local path or a URL on
+  one of `rpOrigins`. Before, it could send a logged in user to any site.
+* **Security:** `sessionSoftTimeoutSeconds` is now enforced by the proxy too, not only by the browser.
 * Fix the authenticator sign counter not being remembered between logins, so the cloned
   authenticator check never took previous logins into account.
 * Support wildcard origins in `rpOrigins`, e.g. `https://*.example.com`. A wildcard matches exactly
@@ -19,6 +22,14 @@
   silently overriding another. Check for leftover YAML files in the config directory when upgrading.
 * `credentials.yml` is no longer required; without cookie secrets the proxy starts with dynamic ones,
   as before.
+* Fix an endless redirect between the protected page and the login page once a session was refused by
+  `/webauthn/auth`, e.g. after the hard timeout or a change of the user IP address (#11).
+* A session cookie that cannot be decoded, e.g. after changing `cookie_session_secrets`, now means
+  "not logged in" instead of a `500` error.
+* Set timeouts and size limits on incoming HTTP requests.
+* Fix detection of IPv6 client addresses when the proxy is accessed directly.
+* Improve the NGINX examples in the README: pass on the session cookie, set the client IP address,
+  check that the passkey user is the OAuth2 one. **Review your configuration against them.**
 
 ### 0.7 (2026-11-23)
 
