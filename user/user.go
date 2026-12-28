@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -28,21 +29,22 @@ func NewUser(name string) *User {
 	return user
 }
 
-// Return user credential by ID
+// Clone returns a copy of the user with its own list of credentials
+func (u User) Clone() User {
+	u.Credentials = slices.Clone(u.Credentials)
+	return u
+}
+
+// Return user credential by ID. The result points into the user credentials list,
+// so changes made through it are visible to everyone sharing that list.
 func (u User) CredentialById(id []byte) (*webauthn.Credential, error) {
-	var result *webauthn.Credential
-	for _, cred := range u.Credentials {
-		if bytes.Equal(cred.ID, id) {
-			result = &cred
-			break
+	for i := range u.Credentials {
+		if bytes.Equal(u.Credentials[i].ID, id) {
+			return &u.Credentials[i], nil
 		}
 	}
 
-	if result == nil {
-		return nil, fmt.Errorf("Failed to find credential ID %s for User %s", id, u.Name)
-	}
-
-	return result, nil
+	return nil, fmt.Errorf("Failed to find credential ID %x for User %s", id, u.Name)
 }
 
 func (u User) Marshal() (string, error) {

@@ -2,6 +2,13 @@
 
 ### Unreleased
 
+* **Security:** a login challenge can now be used only once and expires after 5 minutes. Before, a
+  captured login request (cookie + assertion) could be replayed to get new sessions without the
+  passkey, even after logout, the session hard timeout or a proxy restart.
+* **Security:** a session is now accepted only on the origin it was issued on, unless `cookieDomain`
+  is set. Users have to log in again after upgrading if `cookieDomain` is not set.
+* Fix the authenticator sign counter not being remembered between logins, so the cloned
+  authenticator check never took previous logins into account.
 * Support wildcard origins in `rpOrigins`, e.g. `https://*.example.com`. A wildcard matches exactly
   one subdomain label and must be written in that form, or the proxy refuses to start. Use with care:
   any matching subdomain can then be used to log in to the proxy. Prefer exact origins when you can.

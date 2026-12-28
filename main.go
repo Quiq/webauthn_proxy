@@ -72,6 +72,7 @@ type LoginVerification struct {
 const (
 	AuthenticatedUsernameHeader = "X-Authenticated-User"
 	loginVerificationInterval   = 5 * time.Minute
+	ceremonyTimeout             = 5 * time.Minute
 	registrationTTL             = 15 * time.Minute
 	maxPendingRegistrations     = 1000
 	staticPath                  = "static/"
@@ -86,8 +87,13 @@ var (
 	users             map[string]u.User
 	registrations     map[string]u.User
 	registrationTimes map[string]time.Time
-	// stateMu guards users, registrations, registrationTimes and loginVerifications,
-	// which are mutated while serving concurrent requests.
+	// usedChallenges holds the challenges of completed logins until they expire.
+	usedChallenges map[string]time.Time
+	// startTime is used to refuse challenges issued before this process started,
+	// as the record of used ones does not survive a restart.
+	startTime = time.Now()
+	// stateMu guards users, registrations, registrationTimes, loginVerifications and
+	// usedChallenges, which are mutated while serving concurrent requests.
 	stateMu            sync.Mutex
 	webAuthns          map[string]*webauthn.WebAuthn
 	sessionStores      map[string]*sessions.CookieStore
@@ -127,6 +133,7 @@ func main() {
 	webAuthns = make(map[string]*webauthn.WebAuthn)
 	sessionStores = make(map[string]*sessions.CookieStore)
 	loginVerifications = make(map[string]*LoginVerification)
+	usedChallenges = make(map[string]time.Time)
 
 	// Set configuration defaults
 	viper.SetDefault("configpath", "./config")
@@ -283,6 +290,12 @@ func HandleAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	username := session.Values["authenticated_user"].(string)
+	if !sessionOriginAllowed(session, r) {
+		logger.Warnf("Rejecting user %s session on %s, it was not issued for this origin", username, requestOrigin(r))
+		util.ExpireWebauthnSession(session, r, w)
+		util.JSONResponse(w, authError, http.StatusUnauthorized)
+		return
+	}
 	if time.Now().Unix()-session.Values["authenticated_time"].(int64) >= int64(configuration.SessionHardTimeoutSeconds) {
 		// Session has exceeded the hard limit
 		logger.Debugf("Expiring user %s session expired by hard limit", username)
@@ -323,7 +336,7 @@ func HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 	// Prevents html caching because this page serves two different pages.
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, post-check=0, pre-check=0")
-	if auth, ok := session.Values["authenticated"].(bool); !ok || !auth {
+	if auth, ok := session.Values["authenticated"].(bool); !ok || !auth || !sessionOriginAllowed(session, r) {
 		content, err := os.ReadFile(filepath.Join(staticPath, "login.html"))
 		if err != nil {
 			util.JSONResponse(w, loginError, http.StatusNotFound)
@@ -535,6 +548,13 @@ func ProcessLoginAssertion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Checked here as well to tell an expired challenge from a server error
+	if !time.Now().Before(sessionData.Expires) {
+		logger.Warnf("Refusing login for user %s, the challenge has expired", username)
+		util.JSONResponse(w, loginError, http.StatusBadRequest)
+		return
+	}
+
 	cred, err := webAuthn.FinishLogin(user, sessionData, r)
 	if err != nil {
 		logger.Errorf("Error finishing Webauthn login: %s", err)
@@ -549,13 +569,18 @@ func ProcessLoginAssertion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A challenge is good for one login only, otherwise a captured request could be replayed
+	if err := consumeChallenge(sessionData.Challenge, sessionData.Expires); err != nil {
+		logger.Errorf("Refusing login for user %s from %s: %s", username, util.GetUserIP(r), err)
+		util.JSONResponse(w, loginError, http.StatusBadRequest)
+		return
+	}
+
 	// Increment sign counter on user to help avoid clones
-	if userCredential, err := user.CredentialById(cred.ID); err != nil {
+	if err := updateSignCount(username, cred.ID, cred.Authenticator.SignCount); err != nil {
 		logger.Errorf("Error incrementing sign counter on user authenticator: %s", err)
 		util.JSONResponse(w, loginError, http.StatusBadRequest)
 		return
-	} else {
-		userCredential.Authenticator.UpdateCounter(cred.Authenticator.SignCount)
 	}
 
 	// Set user as authenticated
@@ -568,6 +593,7 @@ func ProcessLoginAssertion(w http.ResponseWriter, r *http.Request) {
 	session.Values["authenticated_user"] = username
 	session.Values["authenticated_time"] = time.Now().Unix()
 	session.Values["authenticated_ip"] = userIP
+	session.Values["authenticated_origin"] = requestOrigin(r)
 	session.Save(r, w)
 	// username cookie
 	ck := http.Cookie{
@@ -691,6 +717,13 @@ func ProcessRegistrationAttestation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Checked here as well to tell an expired challenge from a server error
+	if !time.Now().Before(sessionData.Expires) {
+		logger.Warnf("Refusing registration for user %s, the challenge has expired", username)
+		util.JSONResponse(w, registrationError, http.StatusBadRequest)
+		return
+	}
+
 	credential, err := webAuthn.FinishRegistration(user, sessionData, r)
 	if err != nil {
 		logger.Errorf("Error finishing Webauthn registration: %s", err)
@@ -735,18 +768,88 @@ func ProcessRegistrationAttestation(w http.ResponseWriter, r *http.Request) {
 	util.JSONResponse(w, successMessage, http.StatusOK)
 }
 
+// consumeChallenge marks the challenge of a successful login as used. It fails if the challenge
+// was used already, has expired or was issued before this process started. Only completed logins
+// are recorded, so unauthenticated callers cannot grow memory.
+func consumeChallenge(challenge string, expires time.Time) error {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
+	now := time.Now()
+	for c, t := range usedChallenges {
+		if !now.Before(t) {
+			delete(usedChallenges, c)
+		}
+	}
+	// This also refuses challenges with no expiry, issued by versions that did not set it.
+	if !now.Before(expires) {
+		return fmt.Errorf("login challenge has expired")
+	}
+	if expires.Add(-ceremonyTimeout).Before(startTime) {
+		return fmt.Errorf("login challenge was issued before the proxy started")
+	}
+	if _, used := usedChallenges[challenge]; used {
+		return fmt.Errorf("login challenge has already been used")
+	}
+	usedChallenges[challenge] = expires
+	return nil
+}
+
+// updateSignCount stores the new sign counter of the user credential. It fails if the counter did
+// not increase, which can happen when another login has completed in the meantime.
+func updateSignCount(username string, credentialID []byte, signCount uint32) error {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+
+	cred, err := users[username].CredentialById(credentialID)
+	if err != nil {
+		return err
+	}
+	// Work on a copy: a stored clone warning would fail all further logins.
+	authenticator := cred.Authenticator
+	authenticator.UpdateCounter(signCount)
+	if authenticator.CloneWarning {
+		return fmt.Errorf("sign counter %d is not greater than the last seen %d", signCount, cred.Authenticator.SignCount)
+	}
+	cred.Authenticator = authenticator
+	return nil
+}
+
+// sessionOriginAllowed reports whether an authenticated session may be used on the request origin.
+// Sessions are shared between origins only when cookieDomain is set.
+func sessionOriginAllowed(session *sessions.Session, r *http.Request) bool {
+	if configuration.CookieDomain != "" {
+		return true
+	}
+	origin, ok := session.Values["authenticated_origin"].(string)
+	return ok && origin == requestOrigin(r)
+}
+
+// requestOrigin returns the normalized origin of the request.
+func requestOrigin(r *http.Request) string {
+	return strings.ToLower(fmt.Sprintf("%s://%s", requestScheme(r), r.Host))
+}
+
+// requestScheme tries to determine the scheme, falling back to http.
+func requestScheme(r *http.Request) string {
+	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
+		return proto
+	} else if r.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
+// ceremonyTimeouts makes login and registration challenges expire on the server side.
+func ceremonyTimeouts() webauthn.TimeoutsConfig {
+	timeout := webauthn.TimeoutConfig{Enforce: true, Timeout: ceremonyTimeout, TimeoutUVD: ceremonyTimeout}
+	return webauthn.TimeoutsConfig{Login: timeout, Registration: timeout}
+}
+
 // Check that the origin is in our configuration. If a wildcard origin is matched, a WebAuthn client is
 // created dynamically, but without caching it or mutating any shared maps
 func checkOrigin(r *http.Request) (*webauthn.WebAuthn, *sessions.CookieStore, error) {
-	// Try to determine the scheme, falling back to http
-	var scheme string
-	if r.Header.Get("X-Forwarded-Proto") != "" {
-		scheme = r.Header.Get("X-Forwarded-Proto")
-	} else if r.TLS != nil {
-		scheme = "https"
-	} else {
-		scheme = "http"
-	}
+	scheme := requestScheme(r)
 	origin := fmt.Sprintf("%s://%s", scheme, r.Host)
 
 	// Check exact origin match
@@ -766,6 +869,7 @@ func checkOrigin(r *http.Request) (*webauthn.WebAuthn, *sessions.CookieStore, er
 				RPDisplayName: configuration.RPDisplayName,
 				RPID:          configuration.RPID,
 				RPOrigins:     []string{origin},
+				Timeouts:      ceremonyTimeouts(),
 			})
 			return webAuthn, sessionStores[wildcardOrigin], err
 		}
@@ -796,6 +900,7 @@ func createWebAuthnClient(origin string) (*webauthn.WebAuthn, *sessions.CookieSt
 		RPDisplayName: configuration.RPDisplayName, // Relying party display name
 		RPID:          configuration.RPID,          // Relying party ID
 		RPOrigins:     []string{origin},            // Relying party origin
+		Timeouts:      ceremonyTimeouts(),
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create WebAuthn for origin: %s", origin)
@@ -834,10 +939,10 @@ func lookupUserOrRegistrant(username string) (u.User, bool) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 	if user, ok := users[username]; ok {
-		return user, true
+		return user.Clone(), true
 	}
 	user, ok := registrations[username]
-	return user, ok
+	return user.Clone(), ok
 }
 
 // getOrCreateRegistrant returns the existing user or pending registrant, creating a new
@@ -847,7 +952,7 @@ func getOrCreateRegistrant(username string) (u.User, error) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 	if user, ok := users[username]; ok {
-		return user, nil
+		return user.Clone(), nil
 	}
 	now := time.Now()
 	if t, ok := registrationTimes[username]; ok && now.Sub(t) > registrationTTL {
@@ -900,5 +1005,5 @@ func lookupUser(username string) (u.User, bool) {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 	user, ok := users[username]
-	return user, ok
+	return user.Clone(), ok
 }
